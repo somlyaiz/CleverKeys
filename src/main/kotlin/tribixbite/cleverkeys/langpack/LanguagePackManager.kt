@@ -391,6 +391,11 @@ class LanguagePackManager(
                 Log.d(TAG, "Copied $MODEL_FILE for ${manifest.code} (${modelFile.length() / 1024}KB)")
             }
 
+            for (morphFileName in tribixbite.cleverkeys.swipe.ctc.CtcMorphPackLoader.MORPH_PACK_FILES) {
+                val morphFile = File(tempDir, morphFileName)
+                if (morphFile.exists()) morphFile.copyTo(File(stagingDir, morphFileName), overwrite = true)
+            }
+
             // Manifest last — a staged dir only becomes "complete" at this point.
             manifestFile.copyTo(File(stagingDir, MANIFEST_FILE), overwrite = true)
 
