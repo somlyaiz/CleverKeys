@@ -38,6 +38,7 @@ import tribixbite.cleverkeys.swipe.ctc.CtcFuzzyRescue
 import tribixbite.cleverkeys.swipe.ctc.CtcImportedPackSupport
 import tribixbite.cleverkeys.swipe.ctc.CtcLanguageSupport
 import tribixbite.cleverkeys.swipe.ctc.CtcLayout
+import tribixbite.cleverkeys.swipe.ctc.CtcMorphPackLoader
 import tribixbite.cleverkeys.swipe.ctc.CtcPackModel
 import tribixbite.cleverkeys.swipe.ctc.CtcPriorityBonus
 import tribixbite.cleverkeys.swipe.ctc.CtcLexiconMerge
@@ -330,6 +331,8 @@ class CtcEngineAdapter(
      * keeps the same coverage promise those three gates already make.
      */
     private val deadModelAssets: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+
+    private val morphPackLoader by lazy { CtcMorphPackLoader(context.filesDir) }
 
     /**
      * See [deadModelAssets]. Safe to call from the main thread; cheap enough for the
@@ -1260,12 +1263,34 @@ class CtcEngineAdapter(
                         val params = CtcScoringParams.presetFor(
                             lexicon.language, beamWidth = beamWidth, topK = TOP_K
                         )
-                        val candidates = CtcBeamDecoder.decode(
+                        val staticCands = CtcBeamDecoder.decode(
                             emissions,
                             lexicon.trie,
                             params,
                             priority = lexicon.priority,
                         )
+                        val morphResult = morphPackLoader.decodeWithSurfaceForms(
+                            language = lexicon.language,
+                            emissions = emissions,
+                            params = params,
+                            priority = lexicon.priority,
+                        )
+                        val candidates = if (morphResult == null) {
+                            staticCands
+                        } else {
+                            val (morphCands, morphForms) = morphResult
+                            val merged = LinkedHashMap<String, CtcCandidate>()
+                            for (c in staticCands) merged[c.word] = c
+                            for (c in morphCands) {
+                                val accented = morphForms[c.word]?.firstOrNull()?.word ?: c.word
+                                val accentedCand = c.copy(word = accented)
+                                val prev = merged[accented]
+                                if (prev == null || accentedCand.finalScore > prev.finalScore) {
+                                    merged[accented] = accentedCand
+                                }
+                            }
+                            merged.values.sortedByDescending { it.finalScore }.take(params.topK)
+                        }
                         return applyDisplay(candidates, greedy, lexicon, params)
                     }
 
