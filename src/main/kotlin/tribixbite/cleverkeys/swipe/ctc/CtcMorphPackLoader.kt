@@ -17,6 +17,7 @@ class CtcMorphPackLoader(private val filesDir: File) {
         const val SUFFIXES_FILE = "hu_suffixes.tsv"
         const val END_COSTS_FILE = "end_costs.tsv"
         val MORPH_PACK_FILES = listOf(STEMS_FILE, SUFFIXES_FILE, END_COSTS_FILE)
+        const val DEFAULT_EMIT_PRUNING_MARGIN = 6.0f
     }
 
     private class Cached(val fingerprint: String, val lexicon: CtcMorphLexicon)
@@ -65,6 +66,7 @@ class CtcMorphPackLoader(private val filesDir: File) {
         params: CtcScoringParams,
         prior: CtcLearnedPrior = CtcLearnedPrior.NONE,
         priority: CtcPriorityBonus = CtcPriorityBonus.NONE,
+        emitPruningMargin: Float = DEFAULT_EMIT_PRUNING_MARGIN,
     ): Pair<List<CtcCandidate>, Map<String, List<CtcMorphSurfaceForm>>>? {
         val lex = lexiconFor(language) ?: return null
         val root = lex.root()
@@ -75,6 +77,7 @@ class CtcMorphPackLoader(private val filesDir: File) {
             params = params,
             prior = prior,
             priority = priority,
+            emitPruningMargin = emitPruningMargin,
         )
         val forms = LinkedHashMap<String, List<CtcMorphSurfaceForm>>(cands.size)
         for (c in cands) {
@@ -84,9 +87,8 @@ class CtcMorphPackLoader(private val filesDir: File) {
                 var next: CtcLexiconNode? = null
                 val cur = node ?: break
                 for (i in 0 until cur.childCount) {
-                    val child = cur.childAt(i)
-                    if (child.charIdx == targetIdx) {
-                        next = child
+                    if (cur.childCharIdx(i) == targetIdx) {
+                        next = cur.childAt(i)
                         break
                     }
                 }
