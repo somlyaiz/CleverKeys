@@ -17,7 +17,7 @@ class CtcMorphLexiconTest {
             data[(i * 2) * numClasses + c] = -0.05f
             data[(i * 2 + 1) * numClasses + blank] = -0.05f
         }
-        return CtcEmissions(data, frames, numClasses, blank)
+        return CtcEmissions(data, frames, numClasses)
     }
 
     @Test
@@ -35,7 +35,7 @@ class CtcMorphLexiconTest {
         val lexicon = CtcMorphLexicon(morph)
 
         val emissions = syntheticEmissions("hazaimban")
-        val params = CtcScoringParams(beamWidth = 100, topK = 5)
+        val params = CtcScoringParams.tunedV2(beamWidth = 100, topK = 5)
         val cands = CtcBeamDecoder.decode(
             emissions = emissions,
             root = lexicon.root(),
