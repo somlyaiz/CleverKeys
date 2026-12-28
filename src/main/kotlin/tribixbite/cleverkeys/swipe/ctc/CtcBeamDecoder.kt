@@ -60,6 +60,10 @@ object CtcBeamDecoder {
     /**
      * Decode [emissions] against any [CtcLexiconNode] root (static trie or lazily composed
      * morphological lexicon).
+     *
+     * @param emitPruningMargin when finite, skips outgoing child transitions whose frame
+     *   log-emission is more than this margin below the frame's best letter emission, avoiding
+     *   lazy node allocation on impossible letters in [CtcMorphLexicon].
      */
     fun decode(
         emissions: CtcEmissions,
@@ -68,6 +72,7 @@ object CtcBeamDecoder {
         params: CtcScoringParams,
         prior: CtcLearnedPrior = CtcLearnedPrior.NONE,
         priority: CtcPriorityBonus = CtcPriorityBonus.NONE,
+        emitPruningMargin: Float = Float.POSITIVE_INFINITY,
     ): List<CtcCandidate> {
         require(emissions.alphabetSize == alphabetSize) {
             "emissions alphabet size ${emissions.alphabetSize} != trie alphabet size $alphabetSize"
@@ -76,12 +81,23 @@ object CtcBeamDecoder {
         val blank = emissions.blankIndex
         val beamWidth = params.beamWidth
         val lpOnly = params.gammaPrune == 0.0 && params.betaPrune == 0.0
+        val pruneEmit = emitPruningMargin.isFinite()
 
         var beam = ArrayList<Hyp>(2)
         beam.add(Hyp(0.0, root, false))
 
         for (t in 0 until frames) {
             val blankLp = emissions.at(t, blank).toDouble()
+            val emitFloor = if (pruneEmit) {
+                var bestLetter = Float.NEGATIVE_INFINITY
+                for (c in 0 until alphabetSize) {
+                    val v = emissions.at(t, c)
+                    if (v > bestLetter) bestLetter = v
+                }
+                bestLetter - emitPruningMargin
+            } else {
+                Float.NEGATIVE_INFINITY
+            }
             val nxt = LinkedHashMap<Long, Hyp>()
 
             for (h in beam) {
@@ -98,9 +114,13 @@ object CtcBeamDecoder {
                 }
 
                 // B: emit character -> advance to each child, blankEnded = false.
-                for (childIndex in 0 until node.childCount) {
+                val nChildren = node.childCount
+                for (childIndex in 0 until nChildren) {
+                    val c = node.childCharIdx(childIndex)
+                    val emit = emissions.at(t, c)
+                    if (pruneEmit && emit < emitFloor) continue
                     val child = node.childAt(childIndex)
-                    val s = score + emissions.at(t, child.charIdx).toDouble()
+                    val s = score + emit.toDouble()
                     val key = child.id.toLong() shl 1
                     val cur = nxt[key]
                     if (cur == null) nxt[key] = Hyp(s, child, false)

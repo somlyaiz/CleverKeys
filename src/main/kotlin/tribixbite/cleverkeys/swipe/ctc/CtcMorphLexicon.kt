@@ -131,6 +131,11 @@ class CtcMorphLexicon(private val morphology: CtcMorphology) {
                 return childKeys!!.size
             }
 
+        override fun childCharIdx(index: Int): Int {
+            ensureChildren()
+            return childKeys!![index]
+        }
+
         override fun childAt(index: Int): CtcLexiconNode {
             ensureChildren()
             val nodes = childNodes!!
@@ -202,6 +207,7 @@ class CtcMorphology private constructor(
 
     companion object {
         const val ALPHABET = "abcdefghijklmnopqrstuvwxyz"
+        const val DEFAULT_SUFFIX_SCALE = 0.5
         internal val FINAL = setOf("NC", "NL", "NV", "AV", "KC", "KV", "PLU", "PP", "PI", "END")
 
         fun project(word: String): String? =
@@ -226,18 +232,19 @@ class CtcMorphology private constructor(
             else -> required in flags
         }
 
-        fun load(directory: File): CtcMorphology {
+        fun load(directory: File, suffixScale: Double = DEFAULT_SUFFIX_SCALE): CtcMorphology {
             val stemsLines = File(directory, "hu_stems.tsv").readLines()
             val suffixLines = File(directory, "hu_suffixes.tsv").readLines()
             val endCostFile = File(directory, "end_costs.tsv")
             val endCostLines = if (endCostFile.exists()) endCostFile.readLines() else emptyList()
-            return fromLines(stemsLines, suffixLines, endCostLines)
+            return fromLines(stemsLines, suffixLines, endCostLines, suffixScale)
         }
 
         fun fromLines(
             stemsLines: List<String>,
             suffixLines: List<String>,
             endCostLines: List<String> = emptyList(),
+            suffixScale: Double = DEFAULT_SUFFIX_SCALE,
         ): CtcMorphology {
             fun rows(lines: List<String>) =
                 lines.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.map { it.split('\t') }
@@ -251,12 +258,12 @@ class CtcMorphology private constructor(
                 stems.insert(MorphEntry(r[0], r[1], r[2].single(), r[3], ln(f)))
             }
             val suffixes = rows(suffixLines).filter { it.size >= 7 }.groupBy({ it[0] to it[1].single() }) { r ->
-                SuffixRow(r[2], MorphEntry(r[3], r[4], r[5].single(), "", -r[6].toDouble()))
+                SuffixRow(r[2], MorphEntry(r[3], r[4], r[5].single(), "", -r[6].toDouble() * suffixScale))
             }
             val endCosts = HashMap<String, Double>()
             for (r in rows(endCostLines)) {
                 if (r.size >= 2 && !r[0].equals("state", ignoreCase = true)) {
-                    r[1].toDoubleOrNull()?.let { endCosts[r[0]] = it }
+                    r[1].toDoubleOrNull()?.let { endCosts[r[0]] = it * suffixScale }
                 }
             }
             return CtcMorphology(stems, maxFreq, suffixes, endCosts)

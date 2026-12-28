@@ -1,31 +1,55 @@
 package tribixbite.cleverkeys.swipe.ctc
 
-/** An accented surface form on a key path, with its AOSP-scale log-frequency. */
-data class CtcMorphSurfaceForm(val word: String, val logFreq: Double)
+/**
+ * Surface form + app-scale log-frequency for a morphological lexicon node.
+ *
+ * Multiple Hungarian words can share one a–z key path (e.g. `hazaimban` -> `házaimban`,
+ * `hazaimban`). [CtcMorphLexicon] attaches all valid accented surface forms to the node.
+ */
+data class CtcMorphSurfaceForm(
+    val word: String,
+    val logFreq: Double,
+)
 
 /**
- * Minimal node contract traversed by [CtcBeamDecoder].
+ * Minimal node contract walked by [CtcBeamDecoder].
  *
- * Both static tries ([CtcTrieNode]) and lazily composed morphological lexicons
- * ([CtcMorphLexicon]) implement this interface so the CTC beam algorithm stays shared.
+ * Implemented by both the static [CtcLexiconTrie.Node] and the lazily composed
+ * [CtcMorphLexicon] node, so one CTC beam decoder serves fixed wordlists and
+ * agglutinative stem+suffix grammars without duplicating search logic.
  */
 interface CtcLexiconNode {
-    /** Stable unique node identity within one root (used as the beam dedup key). */
+    /** Dense unique id within a decode call (used as the beam merge key). */
     val id: Int
-    /** Emission-column index of the incoming key, or `-1` for the root. */
+
+    /** 0-based emission column index in the active alphabet (`-1` for the root). */
     val charIdx: Int
-    /** Number of characters from the root to this node (== word length). */
+
+    /** Character depth from the root (`0` for the root). */
     val depth: Int
-    /** True when the path from root to this node spells a complete word. */
+
+    /** True when this node completes a valid word. */
     val isWord: Boolean
-    /** AOSP-scale log-frequency, or `0.0` for non-word nodes. */
+
+    /** App-scale log-frequency (`ln(freq)` where `freq in 1..255`). */
     val logFreq: Double
-    /** Number of child edges. */
+
+    /** Number of outgoing character transitions from this node. */
     val childCount: Int
-    /** The [index]-th child in deterministic order. */
+
+    /** Emission column index of the [index]-th child without forcing lazy child allocation. */
+    fun childCharIdx(index: Int): Int = childAt(index).charIdx
+
+    /** Outgoing child at [index] in `0 until childCount`. */
     fun childAt(index: Int): CtcLexiconNode
-    /** The a–z key path spelled by root→this. */
+
+    /** Projected a–z (or active-alphabet) key path from the root to this node. */
     fun word(): String
-    /** Optional accented surface forms for this key path, most frequent first. */
-    val surfaceForms: List<CtcMorphSurfaceForm> get() = emptyList()
+
+    /**
+     * Optional accented surface forms for this node, ordered best-first.
+     * Static tries leave this empty (they map accents via `CtcSurfaceForms`).
+     */
+    val surfaceForms: List<CtcMorphSurfaceForm>
+        get() = emptyList()
 }
