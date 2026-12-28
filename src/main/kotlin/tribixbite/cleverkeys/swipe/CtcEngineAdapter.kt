@@ -1259,6 +1259,7 @@ class CtcEngineAdapter(
                     val features = CtcFeaturizer.featurize(px, py, pt)
                     val emissions = model.emit(features, mapped.padded)
                     val greedy = CtcBeamDecoder.greedy(emissions, mapped.layout.alphabet)
+
                     fun decodeLexicon(lexicon: TrieMemo): CtcDecodedSlate {
                         val params = CtcScoringParams.presetFor(
                             lexicon.language, beamWidth = beamWidth, topK = TOP_K
@@ -1269,11 +1270,17 @@ class CtcEngineAdapter(
                             params,
                             priority = lexicon.priority,
                         )
+                        val morphParams = params.copy(
+                            beamWidth = minOf(params.beamWidth, 80),
+                            lambda = params.lambda * 0.5,
+                            beta = params.beta + 0.15,
+                        )
                         val morphResult = morphPackLoader.decodeWithSurfaceForms(
                             language = lexicon.language,
                             emissions = emissions,
-                            params = params,
+                            params = morphParams,
                             priority = lexicon.priority,
+                            emitPruningMargin = 6.0f,
                         )
                         val candidates = if (morphResult == null) {
                             staticCands
