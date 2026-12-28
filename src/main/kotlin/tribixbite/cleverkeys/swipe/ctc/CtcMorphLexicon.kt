@@ -208,7 +208,7 @@ class CtcMorphology private constructor(
     companion object {
         const val ALPHABET = "abcdefghijklmnopqrstuvwxyz"
         const val DEFAULT_SUFFIX_SCALE = 0.5
-        internal val FINAL = setOf("NC", "NL", "NV", "AV", "KC", "KV", "PLU", "PP", "PI", "END")
+        internal val FINAL = setOf("NC", "NL", "NV", "AV", "KC", "KV", "PLU", "PP", "PI", "VC", "VP", "END")
 
         fun project(word: String): String? =
             Normalizer.normalize(word.lowercase(), Normalizer.Form.NFD)

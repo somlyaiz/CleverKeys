@@ -1,6 +1,11 @@
 package tribixbite.cleverkeys.swipe.ctc
 
+import java.io.File
+import java.nio.file.Files
+import kotlin.math.ln
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,7 +26,7 @@ class CtcMorphLexiconTest {
     }
 
     @Test
-    fun decodesComposedHungarianFormAndRejectsHarmonyViolation() {
+    fun decodesComposedHungarianFormAndExplicitlyRejectsHarmonyViolation() {
         val stems = listOf(
             "ház\tNC\tB\t-\t1000.0\tház",
         )
@@ -30,20 +35,154 @@ class CtcMorphLexiconTest {
             "PP\tB\t-\tm\tPI\tB\t1.0\t1SG",
             "PI\tB\t-\tban\tEND\tB\t0.8\tINE",
             "PI\tF\t-\tben\tEND\tF\t0.8\tINE",
+            "NC\tF\t-\tben\tEND\tF\t0.8\tINE",
         )
         val morph = CtcMorphology.fromLines(stems, suffixes)
         val lexicon = CtcMorphLexicon(morph)
-
-        val emissions = syntheticEmissions("hazaimban")
         val params = CtcScoringParams.tunedV2(beamWidth = 100, topK = 5)
-        val cands = CtcBeamDecoder.decode(
-            emissions = emissions,
+
+        val valid = CtcBeamDecoder.decode(
+            emissions = syntheticEmissions("hazaimban"),
             root = lexicon.root(),
             alphabetSize = CtcMorphology.ALPHABET.length,
             params = params,
         )
+        assertTrue("Expected non-empty candidates", valid.isNotEmpty())
+        assertEquals("hazaimban", valid.first().word)
 
-        assertTrue("Expected non-empty candidates", cands.isNotEmpty())
-        assertEquals("hazaimban", cands.first().word)
+        // Back stem `ház` + front suffix `ben` must not be accepted.
+        val invalid = CtcBeamDecoder.decode(
+            emissions = syntheticEmissions("hazben"),
+            root = lexicon.root(),
+            alphabetSize = CtcMorphology.ALPHABET.length,
+            params = params,
+        )
+        assertFalse("Harmony violation hazben must be rejected", invalid.any { it.word == "hazben" })
+    }
+
+    @Test
+    fun acceptsVerbFinalStatesVcAndVp() {
+        val stems = listOf(
+            "vár\tVC\tB\t-\t1000.0\tvár",
+            "várt\tVP\tB\t-\t500.0\tvár",
+        )
+        val suffixes = listOf(
+            "VC\tB\t-\tok\tEND\tB\t1.0\t1SG",
+        )
+        val morph = CtcMorphology.fromLines(stems, suffixes)
+        val lexicon = CtcMorphLexicon(morph)
+        val params = CtcScoringParams.tunedV2(beamWidth = 100, topK = 5)
+
+        val vc = CtcBeamDecoder.decode(
+            emissions = syntheticEmissions("var"),
+            root = lexicon.root(),
+            alphabetSize = CtcMorphology.ALPHABET.length,
+            params = params,
+        )
+        assertEquals("var", vc.firstOrNull()?.word)
+
+        val vp = CtcBeamDecoder.decode(
+            emissions = syntheticEmissions("vart"),
+            root = lexicon.root(),
+            alphabetSize = CtcMorphology.ALPHABET.length,
+            params = params,
+        )
+        assertEquals("vart", vp.firstOrNull()?.word)
+    }
+
+    @Test
+    fun endCostsFileLoadsAndUpdatesScoreOnChange() {
+        val filesDir = Files.createTempDirectory("ck_morph_pack_test").toFile()
+        try {
+            val packDir = File(File(filesDir, "langpacks"), "hu").apply { mkdirs() }
+            File(packDir, CtcMorphPackLoader.STEMS_FILE).writeText("ház\tNC\tB\t-\t1000.0\tház\n")
+            File(packDir, CtcMorphPackLoader.SUFFIXES_FILE).writeText("NC\tB\t-\tban\tEND\tB\t0.5\tINE\n")
+            val endFile = File(packDir, CtcMorphPackLoader.END_COSTS_FILE)
+            endFile.writeText("state\tcost\nNC\t0.1\nEND\t0.0\n")
+
+            val loader = CtcMorphPackLoader(filesDir)
+            val params = CtcScoringParams.tunedV2(beamWidth = 100, topK = 5)
+            val lowCostRes = loader.decodeWithSurfaceForms("hu", syntheticEmissions("haz"), params)
+            assertNotNull(lowCostRes)
+            val lowScore = lowCostRes!!.first.first { it.word == "haz" }.finalScore
+
+            // Increase NC termination cost substantially; fingerprint must reload and lower score.
+            endFile.writeText("state\tcost\nNC\t8.0\nEND\t0.0\n")
+            endFile.setLastModified(endFile.lastModified() + 2000L)
+            val highCostRes = loader.decodeWithSurfaceForms("hu", syntheticEmissions("haz"), params)
+            assertNotNull(highCostRes)
+            val highScore = highCostRes!!.first.first { it.word == "haz" }.finalScore
+
+            assertTrue(
+                "Higher NC end_cost must reduce haz score (low=$lowScore, high=$highScore)",
+                highScore < lowScore,
+            )
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun lazyMorphLexiconMatchesExplicitlyExpandedReferenceTrie() {
+        val stems = listOf(
+            "ház\tNC\tB\t-\t1000.0\tház",
+            "házak\tPLU\tB\t-\t200.0\tház",
+            "kar\tNC\tB\t-\t800.0\tkar",
+            "kár\tNC\tB\t-\t300.0\tkár",
+        )
+        val suffixes = listOf(
+            "NC\tB\t-\tban\tEND\tB\t1.0\tINE",
+            "PLU\tB\t-\tban\tEND\tB\t1.0\tINE",
+        )
+        val endCosts = listOf(
+            "state\tcost",
+            "NC\t0.8",
+            "PLU\t0.5",
+            "END\t0.0",
+        )
+        val morph = CtcMorphology.fromLines(stems, suffixes, endCosts, suffixScale = 0.5)
+        val lazyLex = CtcMorphLexicon(morph)
+
+        // Build explicit reference CtcLexiconTrie with exact same expanded forms and logFreqs.
+        val maxFreq = 1000.0
+        val expanded = mapOf(
+            "haz" to CtcMorphology.appLogFreq(ln(1000.0) - 0.8 * 0.5, maxFreq),
+            "hazban" to CtcMorphology.appLogFreq(ln(1000.0) - 1.0 * 0.5, maxFreq),
+            "hazak" to CtcMorphology.appLogFreq(ln(200.0) - 0.5 * 0.5, maxFreq),
+            "hazakban" to CtcMorphology.appLogFreq(ln(200.0) - 1.0 * 0.5, maxFreq),
+            // Homographs "kar" (800) and "kár" (300) share key path "kar"; best logFreq is "kar".
+            "kar" to CtcMorphology.appLogFreq(ln(800.0) - 0.8 * 0.5, maxFreq),
+            "karban" to CtcMorphology.appLogFreq(ln(800.0) - 1.0 * 0.5, maxFreq),
+        )
+        val refTrie = CtcLexiconTrie(CtcMorphology.ALPHABET.toCharArray())
+        for ((w, lf) in expanded) {
+            refTrie.insert(w, lf)
+        }
+
+        val params = CtcScoringParams.tunedV2(beamWidth = 100, topK = 5)
+        for (probe in listOf("haz", "hazban", "hazakban", "kar", "karban")) {
+            val em = syntheticEmissions(probe)
+            val lazyOut = CtcBeamDecoder.decode(em, lazyLex.root(), CtcMorphology.ALPHABET.length, params)
+            val refOut = CtcBeamDecoder.decode(em, refTrie, params)
+            assertEquals("Word order mismatch for $probe", refOut.map { it.word }, lazyOut.map { it.word })
+            for (i in refOut.indices) {
+                assertEquals(
+                    "Score mismatch for $probe[${refOut[i].word}]",
+                    refOut[i].finalScore,
+                    lazyOut[i].finalScore,
+                    1e-4,
+                )
+            }
+        }
+
+        // Verify accented surface form ordering for homograph key path "kar" -> ["kar", "kár"].
+        val root = lazyLex.root()
+        var node: CtcLexiconNode? = root
+        for (ch in "kar") {
+            val idx = CtcMorphology.ALPHABET.indexOf(ch)
+            val cur = node!!
+            node = (0 until cur.childCount).firstOrNull { cur.childCharIdx(it) == idx }?.let { cur.childAt(it) }
+        }
+        assertEquals(listOf("kar", "kár"), node!!.surfaceForms.map { it.word })
     }
 }
