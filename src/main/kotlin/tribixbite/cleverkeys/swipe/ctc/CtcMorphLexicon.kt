@@ -32,46 +32,116 @@ class CtcMorphLexicon(private val morphology: CtcMorphology) {
         reading: List<Partial>,
     ) : CtcLexiconNode {
         override val id: Int = nextId++
-        private val partials = ArrayList(reading)
+        private val partials: List<Partial>
         override val surfaceForms: List<CtcMorphSurfaceForm>
 
         init {
-            val words = HashMap<String, Double>()
+            val out = ArrayList<Partial>(reading.size)
+            var words: HashMap<String, Double>? = null
+            var seen: HashMap<KeyTrie, HashMap<String?, Int>>? = null
+
+            fun addPartial(p: Partial) {
+                val byTrie = seen ?: HashMap<KeyTrie, HashMap<String?, Int>>().also { seen = it }
+                val byFlags = byTrie.getOrPut(p.trie) { HashMap(2) }
+                val existingIdx = byFlags[p.flags]
+                if (existingIdx == null) {
+                    byFlags[p.flags] = out.size
+                    out.add(p)
+                } else if (p.score > out[existingIdx].score) {
+                    out[existingIdx] = p
+                }
+            }
+
             for (partial in reading) {
-                for (morph in partial.trie.morphs) {
+                addPartial(partial)
+                val morphs = partial.trie.morphs
+                if (morphs.isEmpty()) continue
+                for (i in 0 until morphs.size) {
+                    val morph = morphs[i]
                     val text = partial.text + morph.form
                     val flags = partial.flags ?: morph.flags
                     val score = partial.score + morph.weight
                     if (morph.state in CtcMorphology.FINAL) {
                         val endScore = score - (morphology.endCosts[morph.state] ?: 0.0)
-                        words.merge(text, CtcMorphology.appLogFreq(endScore, morphology.maxFreq), ::maxOf)
+                        val lf = CtcMorphology.appLogFreq(endScore, morphology.maxFreq)
+                        val w = words ?: HashMap<String, Double>(2).also { words = it }
+                        val prev = w[text]
+                        if (prev == null || lf > prev) w[text] = lf
                     }
                     morphology.suffixTrie(morph.state, morph.harmony, flags)
-                        ?.let { partials += Partial(text, it, flags, score) }
+                        ?.let { addPartial(Partial(text, it, flags, score)) }
                 }
             }
-            surfaceForms = words.map { CtcMorphSurfaceForm(it.key, it.value) }
-                .sortedWith(compareByDescending<CtcMorphSurfaceForm> { it.logFreq }.thenBy { it.word })
+            partials = out
+            surfaceForms = words?.let { w ->
+                if (w.size == 1) {
+                    val e = w.entries.first()
+                    listOf(CtcMorphSurfaceForm(e.key, e.value))
+                } else {
+                    w.map { CtcMorphSurfaceForm(it.key, it.value) }
+                        .sortedWith(compareByDescending<CtcMorphSurfaceForm> { it.logFreq }.thenBy { it.word })
+                }
+            } ?: emptyList()
         }
 
         override val isWord: Boolean get() = surfaceForms.isNotEmpty()
         override val logFreq: Double get() = surfaceForms.firstOrNull()?.logFreq ?: 0.0
         override fun word(): String = keyPath
 
-        private val children: List<Node> by lazy(LazyThreadSafetyMode.NONE) {
-            val next = sortedMapOf<Char, MutableList<Partial>>()
-            for (p in partials) {
-                for ((key, child) in p.trie.children) {
-                    next.getOrPut(key) { ArrayList() } += Partial(p.text, child, p.flags, p.score)
+        private var childKeys: IntArray? = null
+        private var childPartials: Array<ArrayList<Partial>>? = null
+        private var childNodes: Array<Node?>? = null
+
+        private fun ensureChildren() {
+            if (childKeys != null) return
+            val buckets = arrayOfNulls<ArrayList<Partial>>(26)
+            var count = 0
+            for (i in 0 until partials.size) {
+                val p = partials[i]
+                val trieChildren = p.trie.children
+                val active = p.trie.activeIndices
+                for (j in 0 until active.size) {
+                    val c = active[j]
+                    val child = trieChildren[c] ?: continue
+                    var list = buckets[c]
+                    if (list == null) {
+                        list = ArrayList(2)
+                        buckets[c] = list
+                        count++
+                    }
+                    list.add(Partial(p.text, child, p.flags, p.score))
                 }
             }
-            next.map { (key, list) ->
-                Node(CtcMorphology.ALPHABET.indexOf(key), depth + 1, keyPath + key, list)
+            val keys = IntArray(count)
+            val lists = ArrayList<ArrayList<Partial>>(count)
+            var k = 0
+            for (c in 0 until 26) {
+                val list = buckets[c] ?: continue
+                keys[k++] = c
+                lists.add(list)
             }
+            childKeys = keys
+            childPartials = lists.toTypedArray()
+            childNodes = arrayOfNulls(count)
         }
 
-        override val childCount: Int get() = children.size
-        override fun childAt(index: Int): CtcLexiconNode = children[index]
+        override val childCount: Int
+            get() {
+                ensureChildren()
+                return childKeys!!.size
+            }
+
+        override fun childAt(index: Int): CtcLexiconNode {
+            ensureChildren()
+            val nodes = childNodes!!
+            var n = nodes[index]
+            if (n == null) {
+                val c = childKeys!![index]
+                n = Node(c, depth + 1, keyPath + CtcMorphology.ALPHABET[c], childPartials!![index])
+                nodes[index] = n
+            }
+            return n
+        }
     }
 }
 
@@ -84,12 +154,28 @@ internal class MorphEntry(
 )
 
 internal class KeyTrie {
-    val children = sortedMapOf<Char, KeyTrie>()
+    val children = arrayOfNulls<KeyTrie>(26)
+    var activeIndices = IntArray(0)
+        private set
     val morphs = ArrayList<MorphEntry>()
 
     fun insert(morph: MorphEntry) {
         val path = CtcMorphology.project(morph.form) ?: return
-        path.fold(this) { node, c -> node.children.getOrPut(c) { KeyTrie() } }.morphs += morph
+        var node = this
+        for (i in 0 until path.length) {
+            val c = path[i] - 'a'
+            var next = node.children[c]
+            if (next == null) {
+                next = KeyTrie()
+                node.children[c] = next
+                val prev = node.activeIndices
+                val updated = prev.copyOf(prev.size + 1)
+                updated[prev.size] = c
+                node.activeIndices = updated
+            }
+            node = next
+        }
+        node.morphs += morph
     }
 }
 
