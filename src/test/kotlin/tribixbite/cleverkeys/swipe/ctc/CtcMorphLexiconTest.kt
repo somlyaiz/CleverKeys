@@ -143,20 +143,21 @@ class CtcMorphLexiconTest {
         val morph = CtcMorphology.fromLines(stems, suffixes, endCosts, suffixScale = 0.5)
         val lazyLex = CtcMorphLexicon(morph)
 
-        // Build explicit reference CtcLexiconTrie with exact same expanded forms and logFreqs.
+        // Build explicit reference CtcLexiconTrie with exact same expanded forms and 1..255 byte freqs.
+        // CtcLexiconTrie.insert(word, freq) computes ln(freq + 1e-10) internally.
         val maxFreq = 1000.0
         val expanded = mapOf(
-            "haz" to CtcMorphology.appLogFreq(ln(1000.0) - 0.8 * 0.5, maxFreq),
-            "hazban" to CtcMorphology.appLogFreq(ln(1000.0) - 1.0 * 0.5, maxFreq),
-            "hazak" to CtcMorphology.appLogFreq(ln(200.0) - 0.5 * 0.5, maxFreq),
-            "hazakban" to CtcMorphology.appLogFreq(ln(200.0) - 1.0 * 0.5, maxFreq),
-            // Homographs "kar" (800) and "kár" (300) share key path "kar"; best logFreq is "kar".
-            "kar" to CtcMorphology.appLogFreq(ln(800.0) - 0.8 * 0.5, maxFreq),
-            "karban" to CtcMorphology.appLogFreq(ln(800.0) - 1.0 * 0.5, maxFreq),
+            "haz" to CtcMorphology.appByteFreq(ln(1000.0) - 0.8 * 0.5, maxFreq).toDouble(),
+            "hazban" to CtcMorphology.appByteFreq(ln(1000.0) - 1.0 * 0.5, maxFreq).toDouble(),
+            "hazak" to CtcMorphology.appByteFreq(ln(200.0) - 0.5 * 0.5, maxFreq).toDouble(),
+            "hazakban" to CtcMorphology.appByteFreq(ln(200.0) - 1.0 * 0.5, maxFreq).toDouble(),
+            // Homographs "kar" (800) and "kár" (300) share key path "kar"; best freq is "kar".
+            "kar" to CtcMorphology.appByteFreq(ln(800.0) - 0.8 * 0.5, maxFreq).toDouble(),
+            "karban" to CtcMorphology.appByteFreq(ln(800.0) - 1.0 * 0.5, maxFreq).toDouble(),
         )
         val refTrie = CtcLexiconTrie(CtcMorphology.ALPHABET.toCharArray())
-        for ((w, lf) in expanded) {
-            refTrie.insert(w, lf)
+        for ((w, freq) in expanded) {
+            refTrie.insert(w, freq)
         }
 
         val params = CtcScoringParams.tunedV2(beamWidth = 100, topK = 5)
